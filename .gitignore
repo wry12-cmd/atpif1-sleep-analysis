@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+data/
+results/
+*.edf
+*.bdf
+*.mat
+*.xlsx
+*.csv
+!examples/*.csv
