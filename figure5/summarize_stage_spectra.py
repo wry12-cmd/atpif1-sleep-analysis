@@ -7,6 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+from scipy.integrate import trapezoid
 from scipy.stats import ttest_ind
 
 STAGES = ("Wake", "NREM", "REM")
@@ -25,6 +26,14 @@ def write_csv(path, header, rows):
         writer.writerows(rows)
 
 
+def integrated_theta_power(grid, power):
+    """Integrate the PSD from 4 to 8 Hz, interpolating the endpoints if needed."""
+    inside = (grid > 4) & (grid < 8)
+    theta_grid = np.concatenate(([4.0], grid[inside], [8.0]))
+    theta_psd = np.interp(theta_grid, grid, power)
+    return trapezoid(theta_psd, x=theta_grid)
+
+
 def collect_spectra(records):
     spectra = defaultdict(dict)
     grids = {}
@@ -36,19 +45,20 @@ def collect_spectra(records):
         frequency = np.asarray(record["frequency"], dtype=float)
         keep = (frequency >= 0.5) & (frequency <= 40)
         grid = frequency[keep]
-        theta = (grid >= 4) & (grid <= 8)
-        if not np.any(theta) or not np.array_equal(grids.setdefault(channel, grid), grid):
-            raise ValueError(f"Missing theta bins or inconsistent grid for {channel}")
+        if grid.size < 2 or grid[0] > 4 or grid[-1] < 8 or np.any(np.diff(grid) <= 0):
+            raise ValueError(f"Frequency grid must increase and span 4–8 Hz for {channel}")
+        if not np.array_equal(grids.setdefault(channel, grid), grid):
+            raise ValueError(f"Inconsistent frequency grid for {channel}")
 
         for stage in STAGES:
             power = np.asarray(record["psd"][stage], dtype=float)[keep]
-            peak = power[theta].max()
-            if not np.isfinite(power).all() or peak <= 0:
+            theta_power = integrated_theta_power(grid, power)
+            if not np.isfinite(power).all() or not np.isfinite(theta_power) or theta_power <= 0:
                 raise ValueError(f"Invalid PSD for {record['animal']}, {channel}, {stage}")
             by_animal = spectra[channel, stage, group]
             if record["animal"] in by_animal:
                 raise ValueError(f"Duplicate spectrum for {record['animal']}, {channel}, {stage}")
-            by_animal[record["animal"]] = power / peak
+            by_animal[record["animal"]] = power / theta_power
     return grids, spectra
 
 
@@ -64,7 +74,6 @@ def main():
     curves, individuals, tests = [], [], []
 
     for channel, grid in sorted(grids.items()):
-        theta = (grid >= 4) & (grid <= 8)
         for stage in STAGES:
             groups = {}
             for group in GROUPS:
@@ -76,7 +85,7 @@ def main():
                 n = len(matrix)
                 mean = matrix.mean(axis=0)
                 sem = matrix.std(axis=0, ddof=1) / np.sqrt(n)
-                scale = mean[theta].max()
+                scale = integrated_theta_power(grid, mean)
                 curves.extend(
                     (channel, stage, group, hz, m, s, n, scale)
                     for hz, m, s in zip(grid, mean / scale, sem / scale)
